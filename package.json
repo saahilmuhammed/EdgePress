@@ -4,7 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "build": "node build.mjs",
+    "predev": "npm run build",
     "dev": "wrangler dev",
+    "predeploy": "npm run build",
     "deploy": "wrangler deploy",
     "test": "sh test/smoke.sh"
   },
@@ -13,7 +16,9 @@
   "license": "GPL-2.0-or-later",
   "dependencies": {
     "@php-wasm/universal": "^3.1.54",
-    "@php-wasm/web-8-3": "^3.1.54"
+    "@php-wasm/web-8-3": "^3.1.54",
+    "fflate": "^0.8.4",
+    "mysql2": "^3.27.0"
   },
   "devDependencies": {
     "wrangler": "^4.177.0"

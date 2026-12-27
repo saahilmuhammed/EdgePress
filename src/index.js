@@ -1,10 +1,37 @@
 import { DurableObject } from 'cloudflare:workers';
 import { PHP, loadPHPRuntime } from '@php-wasm/universal';
+import { unzipSync } from 'fflate';
 import * as loader from '../node_modules/@php-wasm/web-8-3/jspi/php_8_3.js';
 import wasm from '../node_modules/@php-wasm/web-8-3/jspi/8_3_33/php_8_3.wasm';
+import { Database } from './db.js';
+import dbDropIn from './db.php';
+
+const ROOT = '/wordpress';
+
+const wpConfig = (secret) => `<?php
+define('DB_NAME', 'edgepress');
+define('DB_USER', 'edgepress');
+define('DB_PASSWORD', '');
+define('DB_HOST', 'localhost');
+define('DB_CHARSET', 'utf8mb4');
+define('DB_COLLATE', '');
+foreach (['AUTH_KEY','SECURE_AUTH_KEY','LOGGED_IN_KEY','NONCE_KEY','AUTH_SALT','SECURE_AUTH_SALT','LOGGED_IN_SALT','NONCE_SALT'] as $key) {
+    define($key, hash_hmac('sha256', $key, '${secret}'));
+}
+$table_prefix = 'wp_';
+$origin = (($_SERVER['HTTPS'] ?? '') === 'on' ? 'https://' : 'http://') . $_SERVER['HTTP_HOST'];
+define('WP_HOME', $origin);
+define('WP_SITEURL', $origin);
+define('DISABLE_WP_CRON', true);
+define('AUTOMATIC_UPDATER_DISABLED', true);
+define('DISALLOW_FILE_MODS', true); // plugin and theme installs are not supported yet
+define('WP_HTTP_BLOCK_EXTERNAL', true); // PHP has no network access yet
+if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/');
+require_once ABSPATH . 'wp-settings.php';
+`;
 
 export class PhpRuntime extends DurableObject {
-  php; // one warm PHP per object
+  starting; // one warm PHP per object
 
   async boot() {
     const id = await loadPHPRuntime(loader, {
@@ -14,17 +41,83 @@ export class PhpRuntime extends DurableObject {
         return {};
       },
     });
-    return new PHP(id);
+    const php = new PHP(id);
+    this.db = new Database(this.env.DATABASE_URL);
+    php.onMessage(async (sql) => JSON.stringify(await this.db.query(sql)));
+
+    const archive = await this.env.ASSETS.fetch('http://assets/_edgepress/wp.zip');
+    for (const [path, data] of Object.entries(unzipSync(new Uint8Array(await archive.arrayBuffer())))) {
+      const file = `${ROOT}/${path}`;
+      php.mkdir(file.slice(0, file.lastIndexOf('/')));
+      php.writeFile(file, data);
+    }
+
+    // Generated once per site, so nobody has to invent WordPress salts.
+    let secret = await this.ctx.storage.get('secret');
+    if (!secret) {
+      secret = crypto.randomUUID() + crypto.randomUUID();
+      await this.ctx.storage.put('secret', secret);
+    }
+    php.writeFile(`${ROOT}/wp-config.php`, wpConfig(secret));
+    php.writeFile(`${ROOT}/wp-content/db.php`, dbDropIn);
+    return php;
   }
 
-  async fetch() {
-    this.php ??= this.boot().catch((e) => { this.php = undefined; throw e; });
-    const php = await this.php;
-    const out = await php.run({ code: '<?php echo "PHP ", PHP_VERSION, " | mysqli: ", extension_loaded("mysqli") ? "yes" : "no";' });
-    return new Response(out.text);
+  async fetch(request) {
+    if (!this.env.DATABASE_URL) {
+      return new Response('Add your database: run "npx wrangler secret put DATABASE_URL".', { status: 503 });
+    }
+    try {
+      this.starting ??= this.boot().catch((e) => { this.starting = undefined; throw e; });
+      const php = await this.starting;
+      await this.db.ready();
+      return await this.run(php, request);
+    } catch (e) {
+      console.error(e);
+      return new Response('EdgePress could not handle this request. See "npx wrangler tail" for details.', { status: 500 });
+    }
+  }
+
+  async run(php, request) {
+    const url = new URL(request.url);
+    let script = url.pathname;
+    if (php.isDir(ROOT + script) && php.fileExists(`${ROOT}${script}/index.php`)) {
+      if (!script.endsWith('/')) return Response.redirect(`${url.origin}${script}/${url.search}`, 301);
+      script += 'index.php';
+    } else if (!script.endsWith('.php') || !php.fileExists(ROOT + script)) {
+      script = '/index.php';
+    }
+
+    const headers = Object.fromEntries(request.headers);
+    headers.host = url.host;
+    const result = await php.run({
+      scriptPath: ROOT + script,
+      relativeUri: url.pathname + url.search,
+      method: request.method,
+      headers,
+      body: new Uint8Array(await request.arrayBuffer()),
+      $_SERVER: {
+        DOCUMENT_ROOT: ROOT,
+        SCRIPT_NAME: script,
+        PHP_SELF: script,
+        HTTPS: url.protocol === 'https:' ? 'on' : 'off',
+      },
+    });
+
+    const out = new Headers();
+    for (const [name, values] of Object.entries(result.headers)) {
+      for (const value of values) out.append(name, value);
+    }
+    if (result.errors) console.log(result.errors);
+    const empty = [204, 304].includes(result.httpStatusCode);
+    return new Response(empty ? null : result.bytes, { status: result.httpStatusCode, headers: out });
   }
 }
 
 export default {
-  fetch: (request, env) => env.PHP.get(env.PHP.idFromName('site')).fetch(request),
+  fetch(request, env) {
+    // The hint places a new object near the database. It only applies the first time.
+    const site = env.PHP.get(env.PHP.idFromName('wordpress'), { locationHint: env.DB_REGION });
+    return site.fetch(request);
+  },
 };
