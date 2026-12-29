@@ -79,3 +79,13 @@ function wp_mail() { return false; }
 
 // PHP has no network here, including to itself. Fail these requests before PHP opens a socket.
 add_filter('pre_http_request', fn() => new WP_Error('http_request_block', 'Outgoing requests are not supported yet.'));
+
+if (EDGEPRESS_DEBUG) {
+    foreach (['init', 'admin_init', 'load-plugins.php', 'load-themes.php', 'admin_enqueue_scripts', 'in_admin_header', 'all_admin_notices', 'pre_current_active_plugins', 'in_admin_footer', 'shutdown'] as $hook) {
+        add_action($hook, fn() => post_message_to_js("TRACE $hook"), PHP_INT_MIN);
+    }
+    add_filter('pre_http_request', function ($reply, $args, $url) {
+        post_message_to_js("TRACE blocked request to $url");
+        return $reply;
+    }, 100, 3);
+}

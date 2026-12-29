@@ -34,6 +34,8 @@ export class Database {
     this.session = new Map(); // setup answers that stay true for this connection
     this.lastUsed = Date.now();
     this.connection.on('error', () => { this.connection = null; });
+    // TiDB turns ONLY_FULL_GROUP_BY on, which rejects some of WordPress's own queries.
+    await this.connection.query("SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION'");
     // TiDB needs this for SQL_CALC_FOUND_ROWS. Other servers do not know it.
     await this.connection.query('SET SESSION tidb_enable_noop_functions = 1').catch(() => {});
   }

@@ -1,3 +1,4 @@
+import './clock.js';
 import { DurableObject } from 'cloudflare:workers';
 import { PHP, loadPHPRuntime, setPhpIniEntries } from '@php-wasm/universal';
 import { unzipSync } from 'fflate';
@@ -8,7 +9,8 @@ import dbDropIn from './db.php';
 
 const ROOT = '/wordpress';
 
-const wpConfig = (secret) => `<?php
+const wpConfig = (secret, debug) => `<?php
+define('EDGEPRESS_DEBUG', ${debug});
 define('DB_NAME', 'edgepress');
 define('DB_USER', 'edgepress');
 define('DB_PASSWORD', '');
@@ -54,7 +56,13 @@ export class PhpRuntime extends DurableObject {
       'opcache.interned_strings_buffer': '8',
     });
     this.db = new Database(this.env.DATABASE_URL);
-    php.onMessage(async (sql) => JSON.stringify(await this.db.query(sql)));
+    // DEBUG logs each step, so a request that never finishes shows where it stopped.
+    // Quoted values are hidden, to keep passwords and keys out of the logs.
+    php.onMessage(async (message) => {
+      if (this.env.DEBUG) console.log(message.replace(/'(?:[^'\\]|\\.)*'/g, "'?'").slice(0, 160));
+      if (message.startsWith('TRACE ')) return '';
+      return JSON.stringify(await this.db.query(message));
+    });
 
     const archive = await this.env.ASSETS.fetch('http://assets/_edgepress/wp.zip');
     for (const [path, data] of Object.entries(unzipSync(new Uint8Array(await archive.arrayBuffer())))) {
@@ -69,7 +77,7 @@ export class PhpRuntime extends DurableObject {
       secret = crypto.randomUUID() + crypto.randomUUID();
       await this.ctx.storage.put('secret', secret);
     }
-    php.writeFile(`${ROOT}/wp-config.php`, wpConfig(secret));
+    php.writeFile(`${ROOT}/wp-config.php`, wpConfig(secret, Boolean(this.env.DEBUG)));
     php.writeFile(`${ROOT}/wp-content/db.php`, dbDropIn);
     return php;
   }
@@ -143,6 +151,9 @@ export default {
     }
     // The hint places a new object near the database. Objects never move, so each region gets its own.
     const site = env.PHP.get(env.PHP.idFromName(`wordpress-${env.DB_REGION}`), { locationHint: env.DB_REGION });
-    return site.fetch(request);
+    return site.fetch(request).catch((e) => {
+      console.error(e);
+      return new Response('EdgePress ran out of time on this page. Reload to try again.', { status: 503 });
+    });
   },
 };
