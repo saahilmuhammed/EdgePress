@@ -11,7 +11,7 @@ export class Database {
   constructor(databaseUrl) {
     this.url = new URL(databaseUrl);
     this.connection = null;
-    this.stats = { queries: 0, ms: 0 };
+    this.stats = { queries: 0 };
   }
 
   async connect() {
@@ -53,11 +53,9 @@ export class Database {
       const setup = /^(SET NAMES|SET SESSION sql_mode|SELECT @@SESSION\.sql_mode)/i.test(sql);
       if (setup && this.session.has(sql)) return this.session.get(sql);
 
-      const start = Date.now();
       const [result, fields] = await this.connection.query(sql);
       this.lastUsed = Date.now();
       this.stats.queries += 1;
-      this.stats.ms += this.lastUsed - start;
 
       const reply = Array.isArray(result)
         ? { rows: result, fields: fields.map((f) => f.name) }

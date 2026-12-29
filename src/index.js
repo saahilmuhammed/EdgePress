@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { PHP, loadPHPRuntime } from '@php-wasm/universal';
+import { PHP, loadPHPRuntime, setPhpIniEntries } from '@php-wasm/universal';
 import { unzipSync } from 'fflate';
 import * as loader from '../node_modules/@php-wasm/web-8-3/jspi/php_8_3.js';
 import wasm from '../node_modules/@php-wasm/web-8-3/jspi/8_3_33/php_8_3.wasm';
@@ -42,6 +42,17 @@ export class PhpRuntime extends DurableObject {
       },
     });
     const php = new PHP(id);
+    // Without OPcache every request recompiles all of WordPress. It only runs under a
+    // server API it recognises, and the files never change while this object lives.
+    await php.setSapiName('fpm-fcgi');
+    await setPhpIniEntries(php, {
+      'opcache.file_cache': '',
+      'opcache.file_cache_only': '0',
+      'opcache.file_update_protection': '0',
+      'opcache.validate_timestamps': '0',
+      'opcache.memory_consumption': '32',
+      'opcache.interned_strings_buffer': '8',
+    });
     this.db = new Database(this.env.DATABASE_URL);
     php.onMessage(async (sql) => JSON.stringify(await this.db.query(sql)));
 
@@ -72,12 +83,12 @@ export class PhpRuntime extends DurableObject {
       const php = await this.starting;
       const start = Date.now();
       await this.db.ready();
-      this.db.stats = { queries: 0, ms: 0 };
+      this.db.stats = { queries: 0 };
       const response = await this.run(php, request);
-      const { queries, ms } = this.db.stats;
+      const { queries } = this.db.stats;
       const total = Date.now() - start;
-      console.log(`${new URL(request.url).pathname} total=${total}ms db=${ms}ms queries=${queries}`);
-      response.headers.set('Server-Timing', `db;dur=${ms};desc="${queries} queries", total;dur=${total}`);
+      console.log(`${new URL(request.url).pathname} total=${total}ms queries=${queries}`);
+      response.headers.set('Server-Timing', `total;dur=${total};desc="${queries} queries"`);
       return response;
     } catch (e) {
       console.error(e);
@@ -123,6 +134,13 @@ export class PhpRuntime extends DurableObject {
 
 export default {
   fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    if (pathname.startsWith('/favicon.ico')) {
+      return new Response(null, { status: 302, headers: { location: '/wp-includes/images/w-logo-blue-white-bg.png' } });
+    }
+    if (/\.(css|js|map|png|jpe?g|gif|svg|webp|ico|woff2?|ttf)\/?$/i.test(pathname)) {
+      return new Response('Not found', { status: 404 });
+    }
     // The hint places a new object near the database. Objects never move, so each region gets its own.
     const site = env.PHP.get(env.PHP.idFromName(`wordpress-${env.DB_REGION}`), { locationHint: env.DB_REGION });
     return site.fetch(request);

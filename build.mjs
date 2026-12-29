@@ -25,8 +25,10 @@ for (const entry of readdirSync(source, { recursive: true, withFileTypes: true }
     mkdirSync(dirname(to), { recursive: true });
     cpSync(full, to);
   }
-  // PHP reads some CSS, and one script, from disk.
-  if (!/\.(js|map|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|mp4|txt|html)$/i.test(path) || path.endsWith('wp-emoji-loader.min.js') || /themes\/.*\.html$/.test(path)) {
+  // PHP reads some CSS, and one script, from disk. It only needs the minified copy,
+  // and every file kept here takes memory.
+  const hasMinified = path.endsWith('.css') && !path.endsWith('.min.css') && existsSync(full.replace(/\.css$/, '.min.css'));
+  if (!hasMinified && (!/\.(js|map|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|mp4|txt|html)$/i.test(path) || path.endsWith('wp-emoji-loader.min.js') || /themes\/.*\.html$/.test(path))) {
     zip[path] = readFileSync(full);
   }
 }
