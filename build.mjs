@@ -27,8 +27,9 @@ for (const entry of readdirSync(source, { recursive: true, withFileTypes: true }
   }
   // PHP reads some CSS, and one script, from disk. It only needs the minified copy,
   // and every file kept here takes memory.
-  const hasMinified = path.endsWith('.css') && !path.endsWith('.min.css') && existsSync(full.replace(/\.css$/, '.min.css'));
-  if (!hasMinified && (!/\.(js|map|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|mp4|txt|html)$/i.test(path) || path.endsWith('wp-emoji-loader.min.js') || /themes\/.*\.html$/.test(path))) {
+  const hasMinified = !path.startsWith('wp-content/themes/') && path.endsWith('.css') && !path.endsWith('.min.css') && existsSync(full.replace(/\.css$/, '.min.css'));
+  // WordPress also checks that a theme's screenshot exists before showing it.
+  if (!hasMinified && (/themes\/[^/]+\/screenshot\.png$/.test(path) || !/\.(js|map|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|mp4|txt|html)$/i.test(path) || path.endsWith('wp-emoji-loader.min.js') || /themes\/.*\.html$/.test(path))) {
     zip[path] = readFileSync(full);
   }
 }

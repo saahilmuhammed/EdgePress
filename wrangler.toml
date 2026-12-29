@@ -24,3 +24,8 @@ class_name = "PhpRuntime"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PhpRuntime"]
+
+# Media uploads
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "edgepress-media"

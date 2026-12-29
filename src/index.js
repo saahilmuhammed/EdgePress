@@ -5,6 +5,7 @@ import { unzipSync } from 'fflate';
 import * as loader from '../node_modules/@php-wasm/web-8-3/jspi/php_8_3.js';
 import wasm from '../node_modules/@php-wasm/web-8-3/jspi/8_3_33/php_8_3.wasm';
 import { Database } from './db.js';
+import { Media, serveMedia } from './media.js';
 import dbDropIn from './db.php';
 
 const ROOT = '/wordpress';
@@ -25,6 +26,7 @@ $origin = (($_SERVER['HTTPS'] ?? '') === 'on' ? 'https://' : 'http://') . $_SERV
 define('WP_HOME', $origin);
 define('WP_SITEURL', $origin);
 define('DISABLE_WP_CRON', true);
+define('WP_MAX_MEMORY_LIMIT', '64M'); // a large image should fail in PHP, not reset the Worker
 define('AUTOMATIC_UPDATER_DISABLED', true);
 define('DISALLOW_FILE_MODS', true); // plugin and theme installs are not supported yet
 define('WP_HTTP_BLOCK_EXTERNAL', true); // PHP has no network access yet
@@ -54,6 +56,8 @@ export class PhpRuntime extends DurableObject {
       'opcache.validate_timestamps': '0',
       'opcache.memory_consumption': '32',
       'opcache.interned_strings_buffer': '8',
+      upload_max_filesize: '10M',
+      post_max_size: '12M',
     });
     this.db = new Database(this.env.DATABASE_URL);
     // DEBUG logs each step, so a request that never finishes shows where it stopped.
@@ -79,6 +83,8 @@ export class PhpRuntime extends DurableObject {
     }
     php.writeFile(`${ROOT}/wp-config.php`, wpConfig(secret, Boolean(this.env.DEBUG)));
     php.writeFile(`${ROOT}/wp-content/db.php`, dbDropIn);
+    this.media = new Media(php, this.env.MEDIA);
+    await this.media.restore();
     return php;
   }
 
@@ -93,6 +99,7 @@ export class PhpRuntime extends DurableObject {
       await this.db.ready();
       this.db.stats = { queries: 0 };
       const response = await this.run(php, request);
+      await this.media.sync();
       const { queries } = this.db.stats;
       const total = Date.now() - start;
       console.log(`${new URL(request.url).pathname} total=${total}ms queries=${queries}`);
@@ -143,6 +150,7 @@ export class PhpRuntime extends DurableObject {
 export default {
   fetch(request, env) {
     const { pathname } = new URL(request.url);
+    if (pathname.startsWith('/wp-content/uploads/')) return serveMedia(request, env.MEDIA, pathname);
     if (pathname.startsWith('/favicon.ico')) {
       return new Response(null, { status: 302, headers: { location: '/wp-includes/images/w-logo-blue-white-bg.png' } });
     }
