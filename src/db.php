@@ -20,7 +20,7 @@ class mysqli_result {
 
 function mysqli_report($flags) { return true; }
 function mysqli_init() { return new mysqli(); }
-function mysqli_real_connect($db) { return mysqli_query($db, 'SELECT 1') !== false; }
+function mysqli_real_connect($db) { return true; } // JavaScript connects before PHP runs
 function mysqli_connect_errno() { return 0; }
 function mysqli_connect_error() { return ''; }
 

@@ -14,7 +14,7 @@ define('DB_USER', 'edgepress');
 define('DB_PASSWORD', '');
 define('DB_HOST', 'localhost');
 define('DB_CHARSET', 'utf8mb4');
-define('DB_COLLATE', '');
+define('DB_COLLATE', 'utf8mb4_general_ci'); // TiDB rejects WordPress's default, unicode_520_ci
 foreach (['AUTH_KEY','SECURE_AUTH_KEY','LOGGED_IN_KEY','NONCE_KEY','AUTH_SALT','SECURE_AUTH_SALT','LOGGED_IN_SALT','NONCE_SALT'] as $key) {
     define($key, hash_hmac('sha256', $key, '${secret}'));
 }
@@ -70,8 +70,15 @@ export class PhpRuntime extends DurableObject {
     try {
       this.starting ??= this.boot().catch((e) => { this.starting = undefined; throw e; });
       const php = await this.starting;
+      const start = Date.now();
       await this.db.ready();
-      return await this.run(php, request);
+      this.db.stats = { queries: 0, ms: 0 };
+      const response = await this.run(php, request);
+      const { queries, ms } = this.db.stats;
+      const total = Date.now() - start;
+      console.log(`${new URL(request.url).pathname} total=${total}ms db=${ms}ms queries=${queries}`);
+      response.headers.set('Server-Timing', `db;dur=${ms};desc="${queries} queries", total;dur=${total}`);
+      return response;
     } catch (e) {
       console.error(e);
       return new Response('EdgePress could not handle this request. See "npx wrangler tail" for details.', { status: 500 });
@@ -82,7 +89,7 @@ export class PhpRuntime extends DurableObject {
     const url = new URL(request.url);
     let script = url.pathname;
     if (php.isDir(ROOT + script) && php.fileExists(`${ROOT}${script}/index.php`)) {
-      if (!script.endsWith('/')) return Response.redirect(`${url.origin}${script}/${url.search}`, 301);
+      if (!script.endsWith('/')) return new Response(null, { status: 301, headers: { location: `${url.origin}${script}/${url.search}` } });
       script += 'index.php';
     } else if (!script.endsWith('.php') || !php.fileExists(ROOT + script)) {
       script = '/index.php';
@@ -116,8 +123,8 @@ export class PhpRuntime extends DurableObject {
 
 export default {
   fetch(request, env) {
-    // The hint places a new object near the database. It only applies the first time.
-    const site = env.PHP.get(env.PHP.idFromName('wordpress'), { locationHint: env.DB_REGION });
+    // The hint places a new object near the database. Objects never move, so each region gets its own.
+    const site = env.PHP.get(env.PHP.idFromName(`wordpress-${env.DB_REGION}`), { locationHint: env.DB_REGION });
     return site.fetch(request);
   },
 };

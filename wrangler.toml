@@ -3,9 +3,9 @@ main = "src/index.js"
 compatibility_date = "2026-07-01"
 compatibility_flags = ["nodejs_compat"]
 
-# Where your database is: apac, weur, eeur, wnam or enam.
+# Where your database is: apac-ne (Tokyo), apac-se (Singapore), apac, weur, eeur, wnam or enam.
 [vars]
-DB_REGION = "apac"
+DB_REGION = "apac-ne"
 
 [assets]
 directory = "dist/public"

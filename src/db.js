@@ -11,6 +11,7 @@ export class Database {
   constructor(databaseUrl) {
     this.url = new URL(databaseUrl);
     this.connection = null;
+    this.stats = { queries: 0, ms: 0 };
   }
 
   async connect() {
@@ -30,14 +31,16 @@ export class Database {
       // WordPress expects every value as a string, as mysqli returns them.
       typeCast: (field) => field.string('utf8'),
     });
+    this.session = new Map(); // setup answers that stay true for this connection
+    this.lastUsed = Date.now();
     this.connection.on('error', () => { this.connection = null; });
     // TiDB needs this for SQL_CALC_FOUND_ROWS. Other servers do not know it.
     await this.connection.query('SET SESSION tidb_enable_noop_functions = 1').catch(() => {});
   }
 
-  // Called once per request, so a connection the server dropped gets replaced.
+  // Called once per request. A ping costs a round trip, so only check an idle connection.
   async ready() {
-    if (this.connection) {
+    if (this.connection && Date.now() - this.lastUsed > 30000) {
       await this.connection.ping().catch(() => { this.connection = null; });
     }
     if (!this.connection) await this.connect();
@@ -46,9 +49,21 @@ export class Database {
   async query(sql) {
     try {
       if (!this.connection) await this.connect();
+      // WordPress repeats this setup on every request. The connection already has it.
+      const setup = /^(SET NAMES|SET SESSION sql_mode|SELECT @@SESSION\.sql_mode)/i.test(sql);
+      if (setup && this.session.has(sql)) return this.session.get(sql);
+
+      const start = Date.now();
       const [result, fields] = await this.connection.query(sql);
-      if (Array.isArray(result)) return { rows: result, fields: fields.map((f) => f.name) };
-      return { affected: result.affectedRows, insertId: result.insertId };
+      this.lastUsed = Date.now();
+      this.stats.queries += 1;
+      this.stats.ms += this.lastUsed - start;
+
+      const reply = Array.isArray(result)
+        ? { rows: result, fields: fields.map((f) => f.name) }
+        : { affected: result.affectedRows, insertId: result.insertId };
+      if (setup) this.session.set(sql, reply);
+      return reply;
     } catch (e) {
       if (e.fatal) this.connection = null;
       return { errno: e.errno || 2006, error: e.message };
