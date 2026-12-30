@@ -93,6 +93,28 @@ add_filter('pre_http_request', function ($pre, $args, $url) {
 
 add_action('upgrader_process_complete', fn() => post_message_to_js('CHANGED'), PHP_INT_MAX);
 
+// Plugins and themes live in memory, and the Worker only has 128 MB. Refuse what will not fit
+// before unpacking it, because running out of memory resets the whole site.
+add_filter('pre_unzip_file', function ($pre, $file) {
+    $limit = 20 * 1024 * 1024;
+    $size = 0;
+    $zip = new ZipArchive();
+    if ($zip->open($file) === true) {
+        for ($i = 0; $i < $zip->numFiles; $i++) $size += $zip->statIndex($i)['size'];
+        $zip->close();
+    }
+    foreach ([WP_PLUGIN_DIR, WP_CONTENT_DIR . '/themes'] as $dir) {
+        foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)) as $item) {
+            if (!str_contains($item->getPathname(), '/themes/twentytwentyfive/')) $size += $item->getSize();
+        }
+    }
+    if ($size <= $limit) return $pre;
+    return new WP_Error('edgepress_too_large', sprintf(
+        'EdgePress cannot fit this: plugins and themes would use %d MB of the %d MB available. Delete some, or choose a smaller one.',
+        ceil($size / 1048576), $limit / 1048576
+    ));
+}, 10, 2);
+
 // WordPress itself is updated by deploying EdgePress, not from wp-admin.
 add_filter('map_meta_cap', fn($caps, $cap) => $cap === 'update_core' ? ['do_not_allow'] : $caps, 10, 2);
 

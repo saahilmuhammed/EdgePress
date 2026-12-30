@@ -180,7 +180,7 @@ export default {
     const site = env.PHP.get(env.PHP.idFromName(`wordpress-${env.DB_REGION}`), { locationHint: env.DB_REGION });
     return site.fetch(request).catch((e) => {
       console.error(e);
-      return new Response('EdgePress ran out of time on this page. Reload to try again.', { status: 503 });
+      return new Response('EdgePress ran out of memory or time and restarted. Reload to try again.', { status: 503 });
     });
   },
 };

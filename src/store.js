@@ -5,7 +5,7 @@ import { unzipSync, zipSync } from 'fflate';
 export class Store {
   known = new Set();
   queue = Promise.resolve();
-  changed = false; // set when WordPress installs or updates a plugin
+  changed = false; // set when WordPress finishes an install or update
 
   // kind is "plugins" or "themes". "bundled" names ship with EdgePress and are not stored.
   constructor(php, bucket, kind, bundled = []) {
@@ -55,8 +55,8 @@ export class Store {
     const all = this.changed;
     this.changed = false;
     const present = new Set(this.php.listFiles(this.dir).filter((name) => !this.bundled.has(name)));
-    for (const name of present) {
-      if (this.known.has(name) && !all) continue;
+    // Save only after a finished install, never a half-unpacked folder from a failed one.
+    for (const name of all ? present : []) {
       await this.bucket.put(`${this.prefix}${name}.zip`, zipSync(this.pack(name), { level: 1 }));
       this.known.add(name);
     }
