@@ -5,7 +5,9 @@ import { unzipSync } from 'fflate';
 import * as loader from '../node_modules/@php-wasm/web-8-3/jspi/php_8_3.js';
 import wasm from '../node_modules/@php-wasm/web-8-3/jspi/8_3_33/php_8_3.wasm';
 import { Database } from './db.js';
-import { Media, serveMedia } from './media.js';
+import { Media, serveMedia, contentType } from './media.js';
+import { Store } from './store.js';
+import { wordpressOrg } from './http.js';
 import dbDropIn from './db.php';
 
 const ROOT = '/wordpress';
@@ -28,8 +30,8 @@ define('WP_SITEURL', $origin);
 define('DISABLE_WP_CRON', true);
 define('WP_MAX_MEMORY_LIMIT', '64M'); // a large image should fail in PHP, not reset the Worker
 define('AUTOMATIC_UPDATER_DISABLED', true);
-define('DISALLOW_FILE_MODS', true); // plugin and theme installs are not supported yet
-define('WP_HTTP_BLOCK_EXTERNAL', true); // PHP has no network access yet
+define('FS_METHOD', 'direct'); // PHP writes plugin files itself
+define('DISALLOW_FILE_EDIT', true); // edits in wp-admin would not be saved
 if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/');
 require_once ABSPATH . 'wp-settings.php';
 `;
@@ -65,6 +67,8 @@ export class PhpRuntime extends DurableObject {
     php.onMessage(async (message) => {
       if (this.env.DEBUG) console.log(message.replace(/'(?:[^'\\]|\\.)*'/g, "'?'").slice(0, 160));
       if (message.startsWith('TRACE ')) return '';
+      if (message.startsWith('HTTP ')) return JSON.stringify(await wordpressOrg(php, JSON.parse(message.slice(5))));
+      if (message === 'CHANGED') { for (const store of this.stores) store.changed = true; return ''; }
       return JSON.stringify(await this.db.query(message));
     });
 
@@ -85,6 +89,15 @@ export class PhpRuntime extends DurableObject {
     php.writeFile(`${ROOT}/wp-content/db.php`, dbDropIn);
     this.media = new Media(php, this.env.MEDIA);
     await this.media.restore();
+    this.stores = [
+      new Store(php, this.env.MEDIA, 'plugins'),
+      new Store(php, this.env.MEDIA, 'themes', ['twentytwentyfive', 'index.php']),
+    ];
+    // If a plugin or theme breaks the site: npx wrangler deploy --var SAFE_MODE:1
+    for (const store of this.stores) {
+      if (this.env.SAFE_MODE) php.mkdir(store.dir);
+      else await store.restore();
+    }
     return php;
   }
 
@@ -100,6 +113,7 @@ export class PhpRuntime extends DurableObject {
       this.db.stats = { queries: 0 };
       const response = await this.run(php, request);
       await this.media.sync();
+      for (const store of this.stores) await store.sync();
       const { queries } = this.db.stats;
       const total = Date.now() - start;
       console.log(`${new URL(request.url).pathname} total=${total}ms queries=${queries}`);
@@ -114,6 +128,11 @@ export class PhpRuntime extends DurableObject {
   async run(php, request) {
     const url = new URL(request.url);
     let script = url.pathname;
+    // CSS, scripts and images of installed plugins and themes exist only in PHP's memory.
+    if (/^\/wp-content\/(plugins|themes)\//.test(script) && !script.endsWith('.php') && !script.endsWith('/')) {
+      if (!php.fileExists(ROOT + script) || php.isDir(ROOT + script)) return new Response('Not found', { status: 404 });
+      return new Response(php.readFileAsBuffer(ROOT + script), { headers: { 'content-type': contentType(script), 'cache-control': 'public, max-age=3600' } });
+    }
     if (php.isDir(ROOT + script) && php.fileExists(`${ROOT}${script}/index.php`)) {
       if (!script.endsWith('/')) return new Response(null, { status: 301, headers: { location: `${url.origin}${script}/${url.search}` } });
       script += 'index.php';
@@ -154,7 +173,7 @@ export default {
     if (pathname.startsWith('/favicon.ico')) {
       return new Response(null, { status: 302, headers: { location: '/wp-includes/images/w-logo-blue-white-bg.png' } });
     }
-    if (/\.(css|js|map|png|jpe?g|gif|svg|webp|ico|woff2?|ttf)\/?$/i.test(pathname)) {
+    if (!/^\/wp-content\/(plugins|themes)\//.test(pathname) && /\.(css|js|map|png|jpe?g|gif|svg|webp|ico|woff2?|ttf)\/?$/i.test(pathname)) {
       return new Response('Not found', { status: 404 });
     }
     // The hint places a new object near the database. Objects never move, so each region gets its own.

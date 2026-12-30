@@ -77,15 +77,31 @@ function mysqli_close($db) { return true; }
 // Email sending is not supported yet.
 function wp_mail() { return false; }
 
-// PHP has no network here, including to itself. Fail these requests before PHP opens a socket.
-add_filter('pre_http_request', fn() => new WP_Error('http_request_block', 'Outgoing requests are not supported yet.'));
+// PHP has no network, so JavaScript makes the request (WordPress.org only).
+add_filter('pre_http_request', function ($pre, $args, $url) {
+    $reply = json_decode(post_message_to_js('HTTP ' . json_encode([
+        'url' => $url, 'method' => $args['method'], 'body' => $args['body'], 'headers' => ['user-agent' => $args['user-agent']],
+        'filename' => $args['stream'] ? $args['filename'] : null,
+    ])), true);
+    if (isset($reply['error'])) return new WP_Error('http_request_failed', $reply['error']);
+    return [
+        'headers' => new WpOrg\Requests\Utility\CaseInsensitiveDictionary($reply['headers']),
+        'body' => $reply['body'], 'response' => ['code' => $reply['code'], 'message' => ''],
+        'cookies' => [], 'filename' => $args['filename'],
+    ];
+}, 10, 3);
+
+add_action('upgrader_process_complete', fn() => post_message_to_js('CHANGED'), PHP_INT_MAX);
+
+// WordPress itself is updated by deploying EdgePress, not from wp-admin.
+add_filter('map_meta_cap', fn($caps, $cap) => $cap === 'update_core' ? ['do_not_allow'] : $caps, 10, 2);
 
 if (EDGEPRESS_DEBUG) {
     foreach (['init', 'admin_init', 'load-plugins.php', 'load-themes.php', 'admin_enqueue_scripts', 'in_admin_header', 'all_admin_notices', 'pre_current_active_plugins', 'in_admin_footer', 'shutdown'] as $hook) {
         add_action($hook, fn() => post_message_to_js("TRACE $hook"), PHP_INT_MIN);
     }
     add_filter('pre_http_request', function ($reply, $args, $url) {
-        post_message_to_js("TRACE blocked request to $url");
+        post_message_to_js("TRACE request to $url");
         return $reply;
-    }, 100, 3);
+    }, 1, 3);
 }

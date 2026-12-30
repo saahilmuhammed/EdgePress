@@ -21,6 +21,7 @@ export class Media {
     do {
       const page = await this.bucket.list({ cursor });
       for (const { key } of page.objects) {
+        if (key.startsWith('_')) continue; // plugin files, not media
         const path = `${UPLOADS}/${key}`;
         this.php.mkdir(path.slice(0, path.lastIndexOf('/')));
         this.php.writeFile(path, new Uint8Array());
@@ -73,9 +74,10 @@ export class Media {
 const TYPES = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif',
   ico: 'image/x-icon', pdf: 'application/pdf', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', woff: 'font/woff', woff2: 'font/woff2',
   mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', txt: 'text/plain', zip: 'application/zip',
 };
-const contentType = (key) => TYPES[key.split('.').pop().toLowerCase()] || 'application/octet-stream';
+export const contentType = (key) => TYPES[key.split('.').pop().toLowerCase()] || 'application/octet-stream';
 
 // Served straight from R2, without waking PHP.
 export async function serveMedia(request, bucket, pathname) {
@@ -85,6 +87,7 @@ export async function serveMedia(request, bucket, pathname) {
   } catch {
     return new Response('Bad request', { status: 400 });
   }
+  if (key.startsWith('_')) return new Response('Not found', { status: 404 });
   const ranged = request.headers.has('range');
   const object = await bucket.get(key, ranged ? { range: request.headers } : undefined);
   if (!object) return new Response('Not found', { status: 404 });
