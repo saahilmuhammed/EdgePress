@@ -27,7 +27,7 @@ There are two builds. Pick one, or deploy both as separate sites.
 
 - WordPress install, login, posts, pages and the block editor
 - Media uploads stored in R2
-- Plugin and theme installs from wp-admin, by search or ZIP upload, kept across restarts
+- Plugin and theme installs from wp-admin, by search or ZIP upload
 - WooCommerce built into the shop build
 - Order and account email through Brevo
 - Scheduled tasks
@@ -42,7 +42,7 @@ EdgePress is young. Please read this before you put a business on it.
 - One request is processed at a time and there is no page cache, so pages can take a few seconds on a busy or distant site.
 - Uploads are limited to 10 MB per file. Editing an older image after a restart does not work.
 - Email needs a free [Brevo](https://www.brevo.com) account. Without it, order emails, password resets and contact forms send nothing.
-- Payment gateways have not been verified. Gateways that use their own network libraries will not work. Always try test mode first.
+- Payment gateways that use their own network libraries will not work. Always try test mode first.
 - WordPress and WooCommerce are updated by updating EdgePress and deploying again, not from wp-admin.
 - Keep your own database backups.
 
@@ -66,7 +66,7 @@ The last command opens your browser so you can allow Wrangler to use your Cloudf
 ## 2. Create the database
 
 1. In TiDB Cloud, create a **Starter** instance. Choose the region closest to your visitors.
-2. Open **Connect** and note the **host**, **port** and **username**. The username looks like `3abcXyz.root`. The part before the dot is your prefix.
+2. Open **Connect** and note the **host**, **port** and **username**.
 3. Create a strong password for EdgePress. This command makes one that is safe to put in a web address:
 
    ```bash
@@ -110,8 +110,6 @@ npx wrangler r2 bucket create edgepress-media
 npm run deploy
 npx wrangler secret put DATABASE_URL --env=""
 ```
-
-Paste your database URL at the hidden prompt.
 
 The first deploy downloads WordPress and uploads a few thousand files, so it takes longer than later ones. If Wrangler asks you to register a `workers.dev` subdomain, follow the prompt.
 
