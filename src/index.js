@@ -1,18 +1,21 @@
 import './clock.js';
 import { DurableObject } from 'cloudflare:workers';
 import { PHP, loadPHPRuntime, setPhpIniEntries } from '@php-wasm/universal';
-import { unzipSync } from 'fflate';
+import { mountFiles } from './files.js';
 import * as loader from '../node_modules/@php-wasm/web-8-3/jspi/php_8_3.js';
 import wasm from '../node_modules/@php-wasm/web-8-3/jspi/8_3_33/php_8_3.wasm';
 import { Database } from './db.js';
 import { Media, serveMedia, contentType } from './media.js';
 import { Store } from './store.js';
-import { wordpressOrg } from './http.js';
+import { outgoing } from './http.js';
+import { sendMail } from './mail.js';
 import dbDropIn from './db.php';
 
 const ROOT = '/wordpress';
 
-const wpConfig = (secret, debug) => `<?php
+const wpConfig = (secret, debug, shop, bundled) => `<?php
+define('EDGEPRESS_BUNDLED', '${bundled.join('|')}');
+define('EDGEPRESS_ADDON_LIMIT_MB', ${shop ? 5 : 20}); // plugins and themes installed from wp-admin
 define('EDGEPRESS_DEBUG', ${debug});
 define('DB_NAME', 'edgepress');
 define('DB_USER', 'edgepress');
@@ -56,7 +59,8 @@ export class PhpRuntime extends DurableObject {
       'opcache.file_cache_only': '0',
       'opcache.file_update_protection': '0',
       'opcache.validate_timestamps': '0',
-      'opcache.memory_consumption': '32',
+      'opcache.memory_consumption': this.env.SHOP ? '56' : '32',
+      ...(this.env.SHOP && { 'opcache.save_comments': '0', 'opcache.jit': '0' }),
       'opcache.interned_strings_buffer': '8',
       upload_max_filesize: '10M',
       post_max_size: '12M',
@@ -67,17 +71,13 @@ export class PhpRuntime extends DurableObject {
     php.onMessage(async (message) => {
       if (this.env.DEBUG) console.log(message.replace(/'(?:[^'\\]|\\.)*'/g, "'?'").slice(0, 160));
       if (message.startsWith('TRACE ')) return '';
-      if (message.startsWith('HTTP ')) return JSON.stringify(await wordpressOrg(php, JSON.parse(message.slice(5))));
+      if (message.startsWith('HTTP ')) return JSON.stringify(await outgoing(php, this.host, JSON.parse(message.slice(5))));
+      if (message.startsWith('MAIL ')) return (await sendMail(this.env, JSON.parse(message.slice(5)))) ? '1' : '';
       if (message === 'CHANGED') { for (const store of this.stores) store.changed = true; return ''; }
       return JSON.stringify(await this.db.query(message));
     });
 
-    const archive = await this.env.ASSETS.fetch('http://assets/_edgepress/wp.zip');
-    for (const [path, data] of Object.entries(unzipSync(new Uint8Array(await archive.arrayBuffer())))) {
-      const file = `${ROOT}/${path}`;
-      php.mkdir(file.slice(0, file.lastIndexOf('/')));
-      php.writeFile(file, data);
-    }
+    const bundled = await mountFiles(php, ROOT, this.ctx.storage, this.env.ASSETS);
 
     // Generated once per site, so nobody has to invent WordPress salts.
     let secret = await this.ctx.storage.get('secret');
@@ -85,12 +85,12 @@ export class PhpRuntime extends DurableObject {
       secret = crypto.randomUUID() + crypto.randomUUID();
       await this.ctx.storage.put('secret', secret);
     }
-    php.writeFile(`${ROOT}/wp-config.php`, wpConfig(secret, Boolean(this.env.DEBUG)));
+    php.writeFile(`${ROOT}/wp-config.php`, wpConfig(secret, Boolean(this.env.DEBUG), Boolean(this.env.SHOP), bundled));
     php.writeFile(`${ROOT}/wp-content/db.php`, dbDropIn);
     this.media = new Media(php, this.env.MEDIA);
     await this.media.restore();
     this.stores = [
-      new Store(php, this.env.MEDIA, 'plugins'),
+      new Store(php, this.env.MEDIA, 'plugins', bundled), // built-in plugins are not stored
       new Store(php, this.env.MEDIA, 'themes', ['twentytwentyfive', 'index.php']),
     ];
     // If a plugin or theme breaks the site: npx wrangler deploy --var SAFE_MODE:1
@@ -106,6 +106,9 @@ export class PhpRuntime extends DurableObject {
       return new Response('Add your database: run "npx wrangler secret put DATABASE_URL".', { status: 503 });
     }
     try {
+      const { host, origin } = new URL(request.url);
+      this.host = host;
+      if (origin !== this.origin) await this.ctx.storage.put('origin', (this.origin = origin)); // for cron
       this.starting ??= this.boot().catch((e) => { this.starting = undefined; throw e; });
       const php = await this.starting;
       const start = Date.now();
@@ -123,6 +126,12 @@ export class PhpRuntime extends DurableObject {
       console.error(e);
       return new Response('EdgePress could not handle this request. See "npx wrangler tail" for details.', { status: 500 });
     }
+  }
+
+  // WordPress's scheduled tasks: order emails, stock release, scheduled posts.
+  async cron() {
+    const origin = await this.ctx.storage.get('origin');
+    if (origin) await (await this.fetch(new Request(`${origin}/wp-cron.php`))).arrayBuffer();
   }
 
   async run(php, request) {
@@ -151,6 +160,7 @@ export class PhpRuntime extends DurableObject {
       $_SERVER: {
         DOCUMENT_ROOT: ROOT,
         SCRIPT_NAME: script,
+        REMOTE_ADDR: request.headers.get('cf-connecting-ip') || '127.0.0.1',
         PHP_SELF: script,
         HTTPS: url.protocol === 'https:' ? 'on' : 'off',
       },
@@ -166,7 +176,13 @@ export class PhpRuntime extends DurableObject {
   }
 }
 
+const siteStub = (env) => env.PHP.get(env.PHP.idFromName(`wordpress-${env.DB_REGION}`), { locationHint: env.DB_REGION });
+
 export default {
+  scheduled(event, env, ctx) {
+    ctx.waitUntil(siteStub(env).cron());
+  },
+
   fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (pathname.startsWith('/wp-content/uploads/')) return serveMedia(request, env.MEDIA, pathname);
@@ -177,9 +193,13 @@ export default {
       return new Response('Not found', { status: 404 });
     }
     // The hint places a new object near the database. Objects never move, so each region gets its own.
-    const site = env.PHP.get(env.PHP.idFromName(`wordpress-${env.DB_REGION}`), { locationHint: env.DB_REGION });
-    return site.fetch(request).catch((e) => {
+    return siteStub(env).fetch(request).catch(async (e) => {
       console.error(e);
+      // The object restarts after running out of memory. Reading a page again is safe.
+      if (request.method === 'GET') {
+        const retried = await siteStub(env).fetch(request).catch(() => null);
+        if (retried) return retried;
+      }
       return new Response('EdgePress ran out of memory or time and restarted. Reload to try again.', { status: 503 });
     });
   },

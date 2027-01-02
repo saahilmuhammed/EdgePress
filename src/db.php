@@ -73,11 +73,17 @@ function mysqli_get_client_info() { return 'mysqlnd 8.3.0'; }
 function mysqli_ping($db) { return true; }
 function mysqli_close($db) { return true; }
 
-// There is no mail server here, and PHP's attempt to start one crashes the Worker.
-// Email sending is not supported yet.
-function wp_mail() { return false; }
+// There is no mail server here, so email is handed to JavaScript, which uses an email API.
+// This runs before PHPMailer, which would crash the Worker trying to start sendmail.
+add_filter('pre_wp_mail', function ($pre, $mail) {
+    $message = [
+        'to' => $mail['to'], 'subject' => $mail['subject'], 'body' => $mail['message'], 'headers' => $mail['headers'],
+        'type' => apply_filters('wp_mail_content_type', 'text/plain'), 'name' => apply_filters('wp_mail_from_name', get_option('blogname')),
+    ];
+    return post_message_to_js('MAIL ' . json_encode($message)) === '1';
+}, 10, 2);
 
-// PHP has no network, so JavaScript makes the request (WordPress.org only).
+// PHP has no network, so JavaScript makes the request.
 add_filter('pre_http_request', function ($pre, $args, $url) {
     $reply = json_decode(post_message_to_js('HTTP ' . json_encode([
         'url' => $url, 'method' => $args['method'], 'body' => $args['body'], 'headers' => ['user-agent' => $args['user-agent']],
@@ -96,7 +102,7 @@ add_action('upgrader_process_complete', fn() => post_message_to_js('CHANGED'), P
 // Plugins and themes live in memory, and the Worker only has 128 MB. Refuse what will not fit
 // before unpacking it, because running out of memory resets the whole site.
 add_filter('pre_unzip_file', function ($pre, $file) {
-    $limit = 20 * 1024 * 1024;
+    $limit = EDGEPRESS_ADDON_LIMIT_MB * 1024 * 1024;
     $size = 0;
     $zip = new ZipArchive();
     if ($zip->open($file) === true) {
@@ -105,7 +111,7 @@ add_filter('pre_unzip_file', function ($pre, $file) {
     }
     foreach ([WP_PLUGIN_DIR, WP_CONTENT_DIR . '/themes'] as $dir) {
         foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)) as $item) {
-            if (!str_contains($item->getPathname(), '/themes/twentytwentyfive/')) $size += $item->getSize();
+            if (!preg_match('#/(themes/twentytwentyfive|plugins/(' . (EDGEPRESS_BUNDLED ?: '-') . '))/#', $item->getPathname())) $size += $item->getSize();
         }
     }
     if ($size <= $limit) return $pre;

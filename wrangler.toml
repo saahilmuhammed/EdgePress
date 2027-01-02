@@ -12,6 +12,10 @@ directory = "dist/public"
 binding = "ASSETS"
 html_handling = "none"
 
+# Runs WordPress's scheduled tasks.
+[triggers]
+crons = ["*/15 * * * *"]
+
 [[rules]]
 type = "Text"
 globs = ["**/*.php"]
@@ -29,3 +33,27 @@ new_sqlite_classes = ["PhpRuntime"]
 [[r2_buckets]]
 binding = "MEDIA"
 bucket_name = "edgepress-media"
+
+# Test build with WooCommerce included, deployed as a separate Worker:
+#   npx wrangler r2 bucket create edgepress-shop-media
+#   npx wrangler secret put DATABASE_URL --env shop    (use a new, empty database)
+#   npm run deploy:shop
+[env.shop]
+name = "edgepress-shop"
+
+[env.shop.vars]
+DB_REGION = "apac-ne"
+SHOP = "1"
+
+[env.shop.assets]
+directory = "dist/shop"
+binding = "ASSETS"
+html_handling = "none"
+
+[[env.shop.durable_objects.bindings]]
+name = "PHP"
+class_name = "PhpRuntime"
+
+[[env.shop.r2_buckets]]
+binding = "MEDIA"
+bucket_name = "edgepress-shop-media"

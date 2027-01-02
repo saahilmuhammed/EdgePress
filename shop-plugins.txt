@@ -1,0 +1,4 @@
+# Plugins built into the shop, one WordPress.org slug per line. Built-in plugins cost
+# almost no memory until they are activated. Redeploy after editing this file.
+contact-form-7
+woo-razorpay

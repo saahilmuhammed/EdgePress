@@ -8,8 +8,10 @@
     "predev": "npm run build",
     "dev": "wrangler dev",
     "predeploy": "npm run build",
-    "deploy": "wrangler deploy",
-    "test": "sh test/smoke.sh"
+    "deploy": "wrangler deploy --env=\"\"",
+    "test": "sh test/smoke.sh",
+    "deploy:shop": "node build.mjs shop && wrangler deploy --env shop",
+    "dev:shop": "node build.mjs shop && wrangler dev --env shop"
   },
   "keywords": [],
   "author": "",
